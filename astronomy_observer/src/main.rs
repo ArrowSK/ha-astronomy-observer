@@ -58,8 +58,11 @@ fn run() -> AppResult<()> {
     let config_dir = arg_value(&args, "--config-dir", "/config");
     std::fs::create_dir_all(&data_dir)?;
 
-    AppConfig::load(&options, &data_dir, &config_dir)?;
     let ha = HaClient::new()?;
+    if let Err(error) = state::mark_unavailable(&ha, "starting") {
+        eprintln!("could not mark observing state unavailable: {error}");
+    }
+    AppConfig::load(&options, &data_dir, &config_dir)?;
     let shared: Arc<RwLock<Option<Snapshot>>> = Arc::new(RwLock::new(None));
     let (refresh_tx, refresh_rx) = mpsc::channel();
     web::serve(
@@ -82,7 +85,7 @@ fn run() -> AppResult<()> {
             match AppConfig::load(&options, &data_dir, &config_dir) {
                 Ok(cfg) => {
                     let interval = Duration::from_secs(cfg.options.refresh_minutes * 60);
-                    match engine::refresh(&cfg, &ha) {
+                    let succeeded = match engine::refresh(&cfg, &ha) {
                         Ok(snapshot) => {
                             println!(
                                 "refresh complete: score {:.0}, {} recommendations, weather {}",
@@ -90,21 +93,47 @@ fn run() -> AppResult<()> {
                                 snapshot.recommendations.len(),
                                 snapshot.weather_source
                             );
-                            if let Err(error) =
-                                state::publish(&ha, &snapshot, cfg.options.good_observing_threshold)
-                            {
-                                eprintln!("Home Assistant state publish error: {error}");
-                            }
+                            let published = match state::publish(
+                                &ha,
+                                &snapshot,
+                                cfg.options.good_observing_threshold,
+                            ) {
+                                Ok(()) => true,
+                                Err(error) => {
+                                    eprintln!("Home Assistant state publish error: {error}");
+                                    false
+                                }
+                            };
                             if let Ok(mut guard) = shared.write() {
                                 *guard = Some(snapshot);
                             }
+                            published
                         }
-                        Err(error) => eprintln!("refresh failed: {error}"),
-                    }
-                    next = Instant::now() + interval;
+                        Err(error) => {
+                            eprintln!("refresh failed: {error}");
+                            if let Err(mark_error) = state::mark_unavailable(&ha, "refresh failed")
+                            {
+                                eprintln!(
+                                    "could not mark observing state unavailable: {mark_error}"
+                                );
+                            }
+                            false
+                        }
+                    };
+                    next = Instant::now()
+                        + if succeeded {
+                            interval
+                        } else {
+                            Duration::from_secs(300)
+                        };
                 }
                 Err(error) => {
                     eprintln!("configuration reload failed: {error}");
+                    if let Err(mark_error) =
+                        state::mark_unavailable(&ha, "configuration reload failed")
+                    {
+                        eprintln!("could not mark observing state unavailable: {mark_error}");
+                    }
                     next = Instant::now() + Duration::from_secs(60);
                 }
             }
@@ -118,6 +147,9 @@ fn run() -> AppResult<()> {
         }
     }
 
+    if let Err(error) = state::mark_unavailable(&ha, "stopped") {
+        eprintln!("could not mark observing state unavailable: {error}");
+    }
     println!("Astronomy Observer stopped");
     Ok(())
 }

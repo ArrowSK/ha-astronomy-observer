@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.5 - 2026-12-19
+
+- Bind the weather fallback cache to the requested observing location and forecast parameters; older unkeyed caches are ignored.
+- Mark the good-observing sensor unavailable and source status degraded when calculation or publishing fails, when reachable.
+- Emit the update event only after every Home Assistant state was published successfully; report API and event errors.
+- Mark the Home Assistant app stable and document installation, freshness and recovery limitations.
+
 ## 0.3.4 - 2026-08-22
 
 - Kept bundled target thumbnails at 192 px so Home Assistant, Docker and Android packages do not grow merely to improve the expanded view.

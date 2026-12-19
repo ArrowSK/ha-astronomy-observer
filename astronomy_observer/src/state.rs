@@ -1,4 +1,4 @@
-use crate::error::AppResult;
+use crate::error::{err, AppResult};
 use crate::ha::HaClient;
 use crate::models::{Recommendation, Snapshot};
 use chrono::Timelike;
@@ -13,13 +13,58 @@ fn attrs(name: &str, icon: &str, unit: Option<&str>) -> Value {
     value
 }
 
-fn publish_one(ha: &HaClient, id: &str, state: Value, attributes: Value) {
-    if let Err(error) = ha.set_state(id, state, attributes) {
-        eprintln!("could not publish {id}: {error}");
+trait StateSink {
+    fn set_state(&self, id: &str, state: Value, attributes: Value) -> AppResult<()>;
+    fn fire_event(&self, event: &str, data: Value) -> AppResult<()>;
+}
+
+impl StateSink for HaClient {
+    fn set_state(&self, id: &str, state: Value, attributes: Value) -> AppResult<()> {
+        HaClient::set_state(self, id, state, attributes)
+    }
+
+    fn fire_event(&self, event: &str, data: Value) -> AppResult<()> {
+        HaClient::fire_event(self, event, data)
     }
 }
 
-fn score(ha: &HaClient, id: &str, name: &str, value: f64) {
+const GOOD_OBSERVING: &str = "binary_sensor.astronomy_observer_good_observing";
+const SOURCE_STATUS: &str = "sensor.astronomy_observer_source_status";
+
+fn invalidate(sink: &impl StateSink, reason: &str) -> AppResult<()> {
+    let good = sink.set_state(
+        GOOD_OBSERVING,
+        json!("unavailable"),
+        json!({
+            "friendly_name": "Astronomy Observer Good Observing", "icon": "mdi:telescope"
+        }),
+    );
+    let status = sink.set_state(SOURCE_STATUS, json!("degraded"), json!({
+        "friendly_name": "Astronomy Observer Source Status", "icon": "mdi:database-alert-outline",
+        "reason": reason
+    }));
+    good?;
+    status
+}
+
+pub fn mark_unavailable(ha: &HaClient, reason: &str) -> AppResult<()> {
+    invalidate(ha, reason)
+}
+
+struct Publisher<'a, T> {
+    sink: &'a T,
+    failure: Option<String>,
+}
+
+fn publish_one<T: StateSink>(ha: &mut Publisher<'_, T>, id: &str, state: Value, attributes: Value) {
+    if ha.failure.is_none() {
+        if let Err(error) = ha.sink.set_state(id, state, attributes) {
+            ha.failure = Some(format!("could not publish {id}: {error}"));
+        }
+    }
+}
+
+fn score<T: StateSink>(ha: &mut Publisher<'_, T>, id: &str, name: &str, value: f64) {
     publish_one(
         ha,
         id,
@@ -28,8 +73,8 @@ fn score(ha: &HaClient, id: &str, name: &str, value: f64) {
     );
 }
 
-fn optional_number(
-    ha: &HaClient,
+fn optional_number<T: StateSink>(
+    ha: &mut Publisher<'_, T>,
     id: &str,
     name: &str,
     icon: &str,
@@ -65,6 +110,15 @@ fn recommendation_attributes(recommendation: &Recommendation) -> Value {
 }
 
 pub fn publish(ha: &HaClient, snapshot: &Snapshot, threshold: f64) -> AppResult<()> {
+    publish_to(ha, snapshot, threshold)
+}
+
+fn publish_to<T: StateSink>(sink: &T, snapshot: &Snapshot, threshold: f64) -> AppResult<()> {
+    let mut publisher = Publisher {
+        sink,
+        failure: None,
+    };
+    let ha = &mut publisher;
     score(
         ha,
         "sensor.astronomy_observer_score",
@@ -452,13 +506,170 @@ pub fn publish(ha: &HaClient, snapshot: &Snapshot, threshold: f64) -> AppResult<
         }),
     );
 
-    let _ = ha.fire_event(
+    if let Some(failure) = ha.failure.take() {
+        if let Err(error) = invalidate(sink, "state publish failed") {
+            eprintln!("could not mark observing state unavailable: {error}");
+        }
+        return Err(err(failure));
+    }
+    if let Err(error) = sink.fire_event(
         "astronomy_observer_updated",
         json!({
             "score": snapshot.conditions.overall,
             "top_target": snapshot.recommendations.first().map(|value| value.name.as_str()),
             "generated_at": snapshot.generated_at
         }),
-    );
+    ) {
+        if let Err(mark_error) = invalidate(sink, "update event failed") {
+            eprintln!("could not mark observing state unavailable: {mark_error}");
+        }
+        return Err(err(format!("could not publish update event: {error}")));
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AuroraStatus, ConditionScore, Location, SkyBrightness, WindowContext};
+    use chrono::Utc;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct FakeSink {
+        states: RefCell<HashMap<String, Value>>,
+        fail_id: Option<&'static str>,
+        fail_event: bool,
+        events: Cell<usize>,
+    }
+
+    impl StateSink for FakeSink {
+        fn set_state(&self, id: &str, state: Value, _: Value) -> AppResult<()> {
+            if self.fail_id == Some(id) {
+                return Err(err("simulated failure"));
+            }
+            self.states.borrow_mut().insert(id.to_owned(), state);
+            Ok(())
+        }
+        fn fire_event(&self, _: &str, _: Value) -> AppResult<()> {
+            if self.fail_event {
+                return Err(err("simulated event failure"));
+            }
+            self.events.set(self.events.get() + 1);
+            Ok(())
+        }
+    }
+
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            generated_at: Utc::now(),
+            location: Location {
+                latitude: 47.0,
+                longitude: 19.0,
+                elevation_m: 0.0,
+                label: "Home".into(),
+                timezone: "UTC".into(),
+                source: "test".into(),
+            },
+            conditions: ConditionScore {
+                overall: 80.0,
+                ..Default::default()
+            },
+            best_window_start: None,
+            best_window_end: None,
+            best_window_context: WindowContext::default(),
+            sky_brightness: SkyBrightness::default(),
+            nearby_dark_site: None,
+            weather_source: "test".into(),
+            weather_stale: false,
+            recommendations: vec![],
+            outlook: vec![],
+            outlook_details: vec![],
+            aurora: AuroraStatus {
+                probability_pct: None,
+                forecast_time: None,
+                source: "test".into(),
+                stale: false,
+            },
+            source_status: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn partial_failure_does_not_emit_event_or_leave_good_state_on() {
+        let sink = FakeSink {
+            fail_id: Some("sensor.astronomy_observer_cloud"),
+            ..Default::default()
+        };
+        sink.states
+            .borrow_mut()
+            .insert(GOOD_OBSERVING.into(), json!("on"));
+        sink.states
+            .borrow_mut()
+            .insert(SOURCE_STATUS.into(), json!("ok"));
+        assert!(publish_to(&sink, &snapshot(), 70.0).is_err());
+        assert_eq!(
+            sink.states.borrow().get(GOOD_OBSERVING),
+            Some(&json!("unavailable"))
+        );
+        assert_eq!(
+            sink.states.borrow().get(SOURCE_STATUS),
+            Some(&json!("degraded"))
+        );
+        assert_eq!(sink.events.get(), 0);
+    }
+
+    #[test]
+    fn success_and_event_failure_have_distinct_outcomes() {
+        let sink = FakeSink::default();
+        publish_to(&sink, &snapshot(), 70.0).unwrap();
+        assert_eq!(sink.states.borrow().get(GOOD_OBSERVING), Some(&json!("on")));
+        assert_eq!(sink.events.get(), 1);
+        let failed = FakeSink {
+            fail_event: true,
+            ..Default::default()
+        };
+        assert!(publish_to(&failed, &snapshot(), 70.0).is_err());
+        assert_eq!(
+            failed.states.borrow().get(GOOD_OBSERVING),
+            Some(&json!("unavailable"))
+        );
+        assert_eq!(
+            failed.states.borrow().get(SOURCE_STATUS),
+            Some(&json!("degraded"))
+        );
+    }
+
+    #[test]
+    fn status_write_failure_still_invalidates_good_observing() {
+        let sink = FakeSink {
+            fail_id: Some(SOURCE_STATUS),
+            ..Default::default()
+        };
+        sink.states
+            .borrow_mut()
+            .insert(GOOD_OBSERVING.into(), json!("on"));
+        assert!(publish_to(&sink, &snapshot(), 70.0).is_err());
+        assert_eq!(
+            sink.states.borrow().get(GOOD_OBSERVING),
+            Some(&json!("unavailable"))
+        );
+        assert_eq!(sink.events.get(), 0);
+    }
+
+    #[test]
+    fn refresh_failure_invalidates_automation_state() {
+        let sink = FakeSink::default();
+        publish_to(&sink, &snapshot(), 70.0).unwrap();
+        invalidate(&sink, "refresh failed").unwrap();
+        assert_eq!(
+            sink.states.borrow().get(GOOD_OBSERVING),
+            Some(&json!("unavailable"))
+        );
+        assert_eq!(
+            sink.states.borrow().get(SOURCE_STATUS),
+            Some(&json!("degraded"))
+        );
+    }
 }

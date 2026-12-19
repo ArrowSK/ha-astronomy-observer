@@ -88,7 +88,7 @@ fn with_security_headers(
 
 fn enhanced_index() -> String {
     let marker = "</body>";
-    let injection = format!("<script src=\"target-images.js?v=0.3.4\"></script>\n{marker}");
+    let injection = format!("<script src=\"target-images.js?v=0.3.5\"></script>\n{marker}");
     INDEX.replacen(marker, &injection, 1)
 }
 
@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn target_image_enhancement_is_injected() {
         let html = enhanced_index();
-        assert!(html.contains("target-images.js?v=0.3.4"));
+        assert!(html.contains("target-images.js?v=0.3.5"));
         assert!(TARGET_IMAGE_SCRIPT.contains("resolveCommons"));
     }
 

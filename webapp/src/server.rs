@@ -209,7 +209,7 @@ pub fn run() -> AppResult<()> {
         let html = ui::web_index()?;
         if !html.contains("api/web/snapshot")
             || !html.contains("web-location-lat")
-            || !html.contains("target-images.js?v=0.3.4")
+            || !html.contains("target-images.js?v=0.3.5")
         {
             return Err(err("standalone web interface self-test failed"));
         }

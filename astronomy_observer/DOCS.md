@@ -12,6 +12,8 @@ Astronomical positions, light-pollution lookup and target geometry are calculate
 
 ## First start
 
+Home Assistant OS or another supported installation with Supervisor is required for this app. Add the [Astronomy Observer repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FArrowSK%2Fha-astronomy-observer), install Astronomy Observer from Settings > Apps, and start it. The app supports aarch64 and amd64. Internet access is needed for current forecasts; calculations and the bundled light-pollution atlas run locally.
+
 The default configuration works without a `person` entity. In that case the app uses the latitude, longitude, elevation and time zone configured for Home Assistant.
 
 After the first successful refresh, open the Astronomy Observer panel, open the hamburger menu and choose **Setup**. The observer field lists the `person.*` entities already available in Home Assistant, so there is normally no need to type an entity ID by hand.
@@ -211,7 +213,7 @@ The Home Assistant `sensor.astronomy_observer_next_good_night` entity keeps the 
 
 ## Home Assistant entities
 
-The app publishes state entities through the authenticated Home Assistant Core API. They are created after a successful refresh and recreated after restart as needed.
+The app publishes state entities through the authenticated Home Assistant Core API. They are created after a successful refresh and recreated after restart as needed. These are REST-created states, not registered integration entities: they can disappear on a Core restart until the next successful refresh and do not have integration-managed device registry entries.
 
 Core status:
 
@@ -275,7 +277,7 @@ sensor.astronomy_observer_last_update
 
 Target sensors include score, category, best time, altitude, azimuth, magnitude when known, Moon separation when relevant, equipment suggestion and a short note as attributes.
 
-The app also fires an `astronomy_observer_updated` event after each successful publish. It contains the overall score, top target and generation time.
+The app fires an `astronomy_observer_updated` event only after all state writes in that refresh succeed. It contains the overall score, top target and generation time. If an event or state write fails, the app logs the failure and attempts to mark the binary sensor unavailable and source status degraded. Writes are separate API requests, so partial updates cannot be made atomic; other sensor values can remain old or partially updated until recovery.
 
 ## Dashboard preset
 
@@ -292,6 +294,11 @@ triggers:
   - trigger: state
     entity_id: binary_sensor.astronomy_observer_good_observing
     to: "on"
+conditions:
+  - condition: template
+    value_template: >-
+      {{ is_state('sensor.astronomy_observer_source_status', 'ok') and
+         0 <= as_timestamp(now()) - as_timestamp(states('sensor.astronomy_observer_last_update'), 0) < 3600 }}
 actions:
   - action: notify.send_message
     target:
@@ -303,7 +310,7 @@ actions:
         Best target: {{ states('sensor.astronomy_observer_top_target') }}.
 ```
 
-For more selective alerts, use `astronomy_observer_updated` and inspect the score or target entities in conditions.
+The example accepts a result up to one hour old and excludes cached weather. Adjust that limit to exceed your configured refresh interval and normal refresh time. For more selective alerts, use `astronomy_observer_updated` and inspect the score or target entities in conditions.
 
 ## Manual refresh
 
@@ -347,7 +354,11 @@ The text beside the dot remains the authoritative description of which provider 
 
 The app does not invent missing observations. Weather has an independent provider fallback and a limited recent cache. Other changing sources have separate caches with age limits. The World Atlas lookup is bundled and local, so it does not depend on an external service at runtime.
 
-If weather cannot be obtained from either provider and there is no recent cache, the refresh fails and the previous successful Home Assistant states remain in place. Check the app log and `sensor.astronomy_observer_last_update` before relying on an old result.
+Weather cache entries are accepted for up to 12 hours only when the rounded coordinates, elevation, forecast length and location precision match the current request. Caches from older versions without location information are ignored. A matching cached forecast is marked stale and source status becomes `degraded`.
+
+If a refresh fails, the app attempts to set `binary_sensor.astronomy_observer_good_observing` to `unavailable` and `sensor.astronomy_observer_source_status` to `degraded`, while retaining the last calculated values for reference. It retries failed refreshes or publishes after five minutes. Configuration reload failures retry after one minute. The web panel can still show the previous snapshot, so check its generation time and the app log.
+
+These availability updates are best effort: if Home Assistant is unreachable, the app is killed abruptly, or the host loses power, it cannot update the states. Previously published values can therefore remain visible. For automations, check `sensor.astronomy_observer_last_update` against a time limit as well as source status, as shown above. A successful calculation does not guarantee every sensor was published if the status is degraded or the logs report a publish error.
 
 ## Logs and troubleshooting
 
