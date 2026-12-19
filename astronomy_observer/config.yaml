@@ -1,6 +1,6 @@
 name: Astronomy Observer
 description: Observing conditions and target recommendations for amateur astronomy
-version: "0.3.4"
+version: "0.3.5"
 slug: astronomy_observer
 url: https://github.com/ArrowSK/ha-astronomy-observer
 image: ghcr.io/arrowsk/ha-astronomy-observer
@@ -10,7 +10,7 @@ arch:
 startup: application
 boot: auto
 init: false
-stage: experimental
+stage: stable
 homeassistant_api: true
 ingress: true
 ingress_port: 8099

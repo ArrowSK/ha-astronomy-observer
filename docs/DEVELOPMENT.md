@@ -135,4 +135,4 @@ Do **not** put a permanent release signing key in the repository or a downloadab
 5. Let the Home Assistant builder validate both supported container architectures.
 6. Merge only when the relevant checks are green.
 7. Main publishes the Home Assistant container through the established builder workflow. Android preview artifacts remain CI artifacts unless/until a stable project-controlled release signing process is deliberately added.
-8. Before promoting the experimental status, test each distributed edition on real target hardware rather than relying only on CI.
+8. Before publishing, test installation, Ingress, refresh failure and recovery, and upgrades on a representative Home Assistant OS system. Test each other distributed edition on its target hardware. Record any checks that could not be completed; the stable Home Assistant app label is not a substitute for release validation.

@@ -52,7 +52,7 @@ final class AndroidBridge {
 
     @JavascriptInterface
     public String version() {
-        return "0.3.4";
+        return "0.3.5";
     }
 
     void shutdown() {

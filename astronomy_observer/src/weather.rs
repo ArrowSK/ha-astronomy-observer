@@ -1,6 +1,7 @@
 use crate::error::{err, AppResult};
 use crate::models::{HourlyWeather, Location, WeatherSeries};
 use chrono::{DateTime, NaiveDateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -204,8 +205,45 @@ fn fetch_met_norway(location: &Location, precision: u32) -> AppResult<WeatherSer
     })
 }
 
-fn save_cache(path: &Path, series: &WeatherSeries) {
-    if let Ok(text) = serde_json::to_string(series) {
+#[derive(Serialize, Deserialize, PartialEq)]
+struct WeatherCacheKey {
+    latitude: String,
+    longitude: String,
+    elevation_m: String,
+    days: usize,
+    precision: u32,
+}
+
+impl WeatherCacheKey {
+    fn new(location: &Location, days: usize, precision: u32) -> Self {
+        Self {
+            latitude: rounded(location.latitude, precision),
+            longitude: rounded(location.longitude, precision),
+            elevation_m: format!("{:.0}", location.elevation_m),
+            days,
+            precision,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WeatherCache {
+    key: WeatherCacheKey,
+    series: WeatherSeries,
+}
+
+fn save_cache(
+    path: &Path,
+    series: &WeatherSeries,
+    location: &Location,
+    days: usize,
+    precision: u32,
+) {
+    let cache = WeatherCache {
+        key: WeatherCacheKey::new(location, days, precision),
+        series: series.clone(),
+    };
+    if let Ok(text) = serde_json::to_string(&cache) {
         let tmp = path.with_extension("tmp");
         if fs::write(&tmp, text).is_ok() {
             let _ = fs::rename(tmp, path);
@@ -213,14 +251,20 @@ fn save_cache(path: &Path, series: &WeatherSeries) {
     }
 }
 
-fn load_cache(path: &Path) -> Option<WeatherSeries> {
+fn load_cache(
+    path: &Path,
+    location: &Location,
+    days: usize,
+    precision: u32,
+) -> Option<WeatherSeries> {
     let text = fs::read_to_string(path).ok()?;
-    let mut series: WeatherSeries = serde_json::from_str(&text).ok()?;
-    if Utc::now()
-        .signed_duration_since(series.retrieved_at)
-        .num_hours()
-        > 12
-    {
+    let cache: WeatherCache = serde_json::from_str(&text).ok()?;
+    if cache.key != WeatherCacheKey::new(location, days, precision) {
+        return None;
+    }
+    let mut series = cache.series;
+    let age = Utc::now().signed_duration_since(series.retrieved_at);
+    if age < chrono::Duration::zero() || age > chrono::Duration::hours(12) {
         return None;
     }
     series.stale = true;
@@ -237,7 +281,7 @@ pub fn fetch(
     let cache = data_dir.join("weather_cache.json");
     match fetch_open_meteo(location, days, precision) {
         Ok(series) => {
-            save_cache(&cache, &series);
+            save_cache(&cache, &series, location, days, precision);
             return Ok(series);
         }
         Err(e) => eprintln!("Open-Meteo unavailable: {e}"),
@@ -245,12 +289,12 @@ pub fn fetch(
     #[cfg(not(target_os = "android"))]
     match fetch_met_norway(location, precision) {
         Ok(series) => {
-            save_cache(&cache, &series);
+            save_cache(&cache, &series, location, days, precision);
             return Ok(series);
         }
         Err(e) => eprintln!("MET Norway unavailable: {e}"),
     }
-    if let Some(series) = load_cache(&cache) {
+    if let Some(series) = load_cache(&cache, location, days, precision) {
         return Ok(series);
     }
 
@@ -289,6 +333,43 @@ pub fn nearest(series: &WeatherSeries, time: DateTime<Utc>) -> Option<&HourlyWea
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cache_must_match_requested_location_and_legacy_is_rejected() {
+        let path =
+            std::env::temp_dir().join(format!("astronomy-cache-test-{}.json", std::process::id()));
+        let location = Location {
+            latitude: 47.5,
+            longitude: 19.0,
+            elevation_m: 100.0,
+            label: "Home".into(),
+            timezone: "UTC".into(),
+            source: "test".into(),
+        };
+        let mut elsewhere = location.clone();
+        elsewhere.latitude = 48.5;
+        let series = WeatherSeries {
+            source: "test".into(),
+            retrieved_at: Utc::now(),
+            stale: false,
+            hours: vec![],
+        };
+        save_cache(&path, &series, &location, 7, 3);
+        assert!(load_cache(&path, &location, 7, 3).unwrap().stale);
+        assert!(load_cache(&path, &elsewhere, 7, 3).is_none());
+        assert!(load_cache(&path, &location, 6, 3).is_none());
+        assert!(load_cache(&path, &location, 7, 2).is_none());
+        elsewhere = location.clone();
+        elsewhere.elevation_m = 120.0;
+        assert!(load_cache(&path, &elsewhere, 7, 3).is_none());
+        let mut expired = series.clone();
+        expired.retrieved_at = Utc::now() - chrono::Duration::hours(13);
+        save_cache(&path, &expired, &location, 7, 3);
+        assert!(load_cache(&path, &location, 7, 3).is_none());
+        fs::write(&path, serde_json::to_string(&series).unwrap()).unwrap();
+        assert!(load_cache(&path, &location, 7, 3).is_none());
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn parses_open_meteo_time_without_zone() {
         assert_eq!(
