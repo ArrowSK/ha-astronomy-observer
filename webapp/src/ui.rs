@@ -72,7 +72,7 @@ pub fn web_index() -> AppResult<String> {
     }
     html = html.replacen(
         body_end,
-        "<script src=\"target-images.js?v=0.3.5\"></script>\n</body>",
+        "<script src=\"target-images.js?v=0.3.6\"></script>\n</body>",
         1,
     );
     Ok(html)
@@ -88,6 +88,6 @@ mod tests {
         assert!(html.contains("web-location-lat"));
         assert!(html.contains("api/web/snapshot"));
         assert!(html.contains("<span>Forecast</span>"));
-        assert!(html.contains("target-images.js?v=0.3.5"));
+        assert!(html.contains("target-images.js?v=0.3.6"));
     }
 }

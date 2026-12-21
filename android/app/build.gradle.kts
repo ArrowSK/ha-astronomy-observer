@@ -11,8 +11,8 @@ android {
         applicationId = "com.arrowsk.astronomyobserver"
         minSdk = 28
         targetSdk = 36
-        versionCode = 30500
-        versionName = "0.3.5"
+        versionCode = 30600
+        versionName = "0.3.6"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

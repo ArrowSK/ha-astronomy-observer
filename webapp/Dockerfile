@@ -7,7 +7,7 @@ COPY webapp/ui ./ui
 COPY astronomy_observer/src /build/astronomy_observer/src
 COPY astronomy_observer/web /build/astronomy_observer/web
 COPY astronomy_observer/config.yaml /build/astronomy_observer/config.yaml
-RUN cargo build --locked --release
+RUN cargo build --locked --release --features standalone-web
 
 FROM alpine:3.22 AS astronomy-builder
 RUN apk add --no-cache build-base curl

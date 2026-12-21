@@ -34,7 +34,7 @@ The server validates coordinate, elevation, time-zone and horizon ranges before 
 
 The calculation still follows the existing external-coordinate precision setting used by Astronomy Observer when querying supported external weather/data providers. The light-pollution atlas lookup and astronomy calculations use the location inside the container.
 
-The web service does not require an account, database or persistent volume for the initial deployment.
+The public server accepts up to 32 simultaneous HTTP connections and two simultaneous snapshot requests per instance. It allows five seconds each for request headers and the snapshot body, caps the body at 16 KiB, and closes connections after at most 120 seconds. When both snapshot slots are busy, the API returns HTTP 503 with a short retry interval.
 
 ## Docker
 

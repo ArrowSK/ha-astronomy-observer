@@ -1,5 +1,7 @@
 # Astronomy Observer documentation
 
+The app requires stable Home Assistant Supervisor 2026.10.2 or newer to enforce admin-only Ingress for the dashboard, observing location and journal.
+
 ## What the app does
 
 Astronomy Observer answers three practical questions:
