@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install validation dependencies
         run: python3 -m pip install --disable-pip-version-check pyyaml
@@ -64,6 +64,7 @@ jobs:
         id: rustfmt
         run: |
           cargo fmt --manifest-path astronomy_observer/Cargo.toml --all
+          rustfmt --check --edition 2021 --config skip_children=true webapp/src/server.rs
           git diff --check
           git diff --exit-code
 
@@ -73,7 +74,7 @@ jobs:
 
       - name: Upload formatting patch
         if: failure() && steps.rustfmt.outcome == 'failure'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rustfmt-patch
           path: rustfmt.patch
@@ -83,6 +84,19 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --locked --manifest-path astronomy_observer/Cargo.toml
+
+      - name: Test standalone web runtime
+        run: |
+          build_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$build_dir"' EXIT
+          mkdir -p "$build_dir/webapp" "$build_dir/astronomy_observer"
+          cp -r webapp/src webapp/ui "$build_dir/webapp/"
+          cp astronomy_observer/Cargo.toml astronomy_observer/Cargo.lock "$build_dir/webapp/"
+          cp -r astronomy_observer/src astronomy_observer/web astronomy_observer/config.yaml "$build_dir/astronomy_observer/"
+          cargo test --locked --manifest-path "$build_dir/webapp/Cargo.toml" --features standalone-web
+
+      - name: Test Supervisor version requirement
+        run: bash tests/validate_supervisor.sh
 
       - name: Build release runtime
         run: cargo build --locked --manifest-path astronomy_observer/Cargo.toml --release
@@ -135,3 +149,17 @@ jobs:
           status=$(curl --silent --output /tmp/invalid.json --write-out '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"location":{"latitude":999,"longitude":0,"timezone":"UTC"}}' http://127.0.0.1:18080/api/web/snapshot)
           test "$status" = "400"
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/api/observations)" = "404"
+
+  audit:
+    name: Rust dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install cargo-audit
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable install cargo-audit --version 0.23.0 --locked
+      - name: Audit web, Home Assistant and Android lockfiles
+        run: |
+          cargo audit --file astronomy_observer/Cargo.lock
+          cargo audit --file android/native-rust/Cargo.lock

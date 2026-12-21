@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.6 - 2026-12-21
+
+- Bound standalone web connections, request reads and concurrent snapshot calculations.
+- Adopt patched Rust JSON and TLS dependencies across the web, Home Assistant and Android builds.
+- Pin workflow actions and document the Supervisor requirement for admin-only Ingress.
+
 ## 0.3.5 - 2026-12-19
 
 - Bind the weather fallback cache to the requested observing location and forecast parameters; older unkeyed caches are ignored.
